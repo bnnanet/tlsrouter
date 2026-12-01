@@ -670,7 +670,7 @@ func (lc *ListenConfig) setupHTTPReverseProxy(domain string, backend *Backend, v
 			r.Out.Header["X-Forwarded-Proto"] = []string{"https"} // TLS terminated here
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			slog.Warn("reverse proxy error", "host", r.Host, "err", err)
+			slog.Warn("reverse proxy error", "host", r.Host, "request_id", r.Header.Get(RequestIDHeader), "err", err)
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}
@@ -716,6 +716,10 @@ func (lc *ListenConfig) setupHTTPReverseProxy(domain string, backend *Backend, v
 	} else if backend.AuthToken != "" {
 		handler = newAuthGate(domain, vault, backend.AuthToken, proxy)
 	}
+
+	// Stamp the trace ID before anything else, so the auth gate, the backend,
+	// and the proxy error log all agree on one ID for one request.
+	handler = withRequestID(handler)
 
 	// TODO track these for shutdown (to call Shutdown() and Close() on each)
 	proxyServer := &http.Server{
@@ -968,7 +972,7 @@ func (lc *ListenConfig) ListenAndProxy(addr string, mux *http.ServeMux) error {
 		protocols.SetUnencryptedHTTP2(true)
 
 		lc.adminServer = &http.Server{
-			Handler: mux,
+			Handler: withRequestID(mux),
 			BaseContext: func(_ net.Listener) context.Context {
 				return lc.Context
 			},
