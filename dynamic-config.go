@@ -194,11 +194,12 @@ func checkBackendReachable(ip string, port uint16) error {
 		targets = append(targets, net.JoinHostPort(ip, "22"))
 	}
 
+	// On the handshake path: the probe gets the budget of the dial it predicts.
 	var reachable atomic.Bool
 	var wg sync.WaitGroup
 	for _, addr := range targets {
 		wg.Go(func() {
-			conn, err := net.DialTimeout("tcp", addr, 750*time.Millisecond)
+			conn, err := net.DialTimeout("tcp", addr, backendDialTimeout(addr))
 			if err == nil {
 				conn.Close()
 				reachable.Store(true)

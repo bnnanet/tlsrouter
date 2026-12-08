@@ -1417,12 +1417,34 @@ func (wconn *wrappedConn) tunnelTCPConn(beConn net.Conn) (r int64, w int64, retE
 	return r, w, retErr
 }
 
+// Backend dial budgets. The dial is inside GetConfigForClient, so it is part of every
+// handshake: a dead local backend must fail fast, not look like a slow one.
+const (
+	localBackendDialTimeout  = 20 * time.Millisecond  // loopback, RFC 1918, link-local
+	remoteBackendDialTimeout = 200 * time.Millisecond // everything else
+	backendFallbackDelay     = 10 * time.Millisecond  // must be under the timeout
+)
+
+// backendDialTimeout is the dial budget for backendAddr, judged by address class.
+// Config.Networks lists what the router may route to, not what is nearby.
+func backendDialTimeout(backendAddr string) time.Duration {
+	host, _, err := net.SplitHostPort(backendAddr)
+	if err != nil {
+		host = backendAddr
+	}
+
+	ip := net.ParseIP(host)
+	if ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+		return localBackendDialTimeout
+	}
+	return remoteBackendDialTimeout
+}
+
 func getBackendConn(ctx context.Context, backendAddr string) (net.Conn, error) {
 	d := net.Dialer{
-		// Timeout:       3 * time.Second,
-		Timeout:       400 * time.Millisecond,
+		Timeout:       backendDialTimeout(backendAddr),
 		LocalAddr:     nil,
-		FallbackDelay: 300 * time.Millisecond,
+		FallbackDelay: backendFallbackDelay,
 		KeepAliveConfig: net.KeepAliveConfig{
 			Enable:   true,
 			Idle:     15 * time.Second,
