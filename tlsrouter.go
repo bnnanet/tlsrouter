@@ -1005,14 +1005,16 @@ func (lc *ListenConfig) ListenAndProxy(addr string, mux *http.ServeMux) error {
 			if peer, parseErr := netip.ParseAddrPort(conn.RemoteAddr().String()); parseErr == nil {
 				peerAddr := peer.Addr()
 				if lc.IPPolicy != nil {
-					evaluator, err := lc.IPPolicy.Load(lc.Context, false)
-					if err != nil {
-						slog.Warn("ip policy refresh failed", "err", err)
-					}
-					if evaluator.Evaluate(peerAddr) == ippolicy.Blacklisted {
+					switch lc.IPPolicy.Current().Evaluate(peerAddr) {
+					case ippolicy.Blacklisted:
 						slog.Info("rejected", "src", peerAddr, "reason", "blocked")
 						_ = conn.Close()
 						continue
+					case ippolicy.Unlisted, ippolicy.Whitelisted:
+						// allowed through
+					default:
+						// unknown decision: allow through, but say so
+						slog.Warn("ip policy unknown decision", "src", peerAddr)
 					}
 				}
 			}

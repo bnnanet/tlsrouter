@@ -570,8 +570,20 @@ func newIPPolicy(ctx context.Context, cfg MainConfig) *ippolicy.Policy {
 		Blacklist:      gitBlacklist,
 		BlacklistExtra: blacklistExtra,
 	})
-	if _, err := policy.Load(ctx, true); err != nil {
-		slog.Warn("ip policy load failed, keeping available policy data", "err", err)
+	loaded, err := policy.Init(ctx)
+	if err != nil {
+		slog.Warn("ip policy init failed", "err", err)
+	}
+	if !loaded {
+		slog.Info("ip policy has no disk cache, waiting for first refresh")
+		if _, err := policy.Load(ctx, true); err != nil {
+			slog.Warn("ip policy load failed, failing open until next refresh", "err", err)
+		}
+	} else {
+		slog.Info("ip policy warmed from disk cache")
+		if _, err := policy.Load(ctx, false); err != nil {
+			slog.Warn("ip policy load failed, keeping available policy data", "err", err)
+		}
 	}
 	return policy
 }
