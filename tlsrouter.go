@@ -349,7 +349,7 @@ func (lc *ListenConfig) Shutdown(ctx context.Context) {
 	_ = lc.adminServer.Shutdown(ctx)
 	if lc.IPPolicy != nil {
 		if err := lc.IPPolicy.Stop(); err != nil {
-			slog.Warn("ip policy shutdown failed", "err", err)
+			slog.Warn("shutdown failed", "component", "ip-policy", "err", err)
 		}
 	}
 	lc.Close()
@@ -1014,7 +1014,7 @@ func (lc *ListenConfig) ListenAndProxy(addr string, mux *http.ServeMux) error {
 						// allowed through
 					default:
 						// unknown decision: allow through, but say so
-						slog.Warn("ip policy unknown decision", "src", peerAddr)
+						slog.Warn("unknown decision", "component", "ip-policy", "src", peerAddr)
 					}
 				}
 			}

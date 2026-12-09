@@ -227,6 +227,8 @@ func main() {
 	lc := tlsrouter.NewListenConfig(conf)
 	lc.IPPolicy = newIPPolicy(lc.Context, cfg)
 
+	go watchPolicyRefresh(lc.Context, lc.IPPolicy, 15*time.Minute+37*time.Second+142039*time.Nanosecond)
+
 	var wg sync.WaitGroup
 	addr := fmt.Sprintf("%s:%d", cfg.bind, cfg.port)
 	_ = Start(&wg, lc, addr, mux)
@@ -572,18 +574,45 @@ func newIPPolicy(ctx context.Context, cfg MainConfig) *ippolicy.Policy {
 	})
 	loaded, err := policy.Init(ctx)
 	if err != nil {
-		slog.Warn("ip policy init failed", "err", err)
+		slog.Warn("init failed", "component", "ip-policy", "err", err)
 	}
 	if !loaded {
-		slog.Info("ip policy has no disk cache, waiting for first refresh")
+		slog.Info("waiting for first fetch", "component", "ip-policy")
 		if _, err := policy.Load(ctx, true); err != nil {
-			slog.Warn("ip policy load failed, failing open until next refresh", "err", err)
+			slog.Warn("load failed, failing open until next refresh", "component", "ip-policy", "err", err)
 		}
 	} else {
-		slog.Info("ip policy warmed from disk cache")
+		slog.Info("loaded persistent cache", "component", "ip-policy")
 		if _, err := policy.Load(ctx, false); err != nil {
-			slog.Warn("ip policy load failed, keeping available policy data", "err", err)
+			slog.Warn("load failed, keeping available policy data", "component", "ip-policy", "err", err)
 		}
 	}
 	return policy
+}
+
+// watchPolicyRefresh revalidates the IP policy on a ticker and logs each
+// completed refresh.
+func watchPolicyRefresh(ctx context.Context, policy *ippolicy.Policy, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		started, err := policy.Revalidate(ctx)
+		if err != nil {
+			slog.Warn("refresh failed", "component", "ip-policy", "err", err)
+			continue
+		}
+		if !started {
+			continue
+		}
+		if _, err := policy.Load(ctx, true); err != nil {
+			slog.Warn("refresh failed", "component", "ip-policy", "err", err)
+		} else {
+			slog.Info("refreshed", "component", "ip-policy", "has_value", policy.Status().HasValue)
+		}
+	}
 }
