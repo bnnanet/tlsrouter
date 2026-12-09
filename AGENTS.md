@@ -22,27 +22,37 @@ Deploy to a host. The binary is named by its own version (`~/bin/tlsrouter-<vers
 
 ```sh
 g_version=$(git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
-ssh vms.example.com "sudo systemctl stop tlsrouter"
 scp ./agents/tmp/tlsrouter vms.example.com:~/bin/tlsrouter-${g_version}
+# Stop: SIGTERM usually wedges with active connections, so kill the PID and
+# wait for the unit to go inactive. Poll; don't trust a single check.
+ssh vms.example.com <<'EOF'
+set -eu
+pid=$(systemctl show tlsrouter -p MainPID --value)
+test "$pid" != 0 && kill "$pid" || true
+for i in $(seq 1 15); do
+  systemctl is-active tlsrouter >/dev/null 2>&1 || break
+  sleep 1
+done
+systemctl is-active tlsrouter 2>/dev/null || true
+EOF
+# Repoint, then clear any failed state and start.
 ssh vms.example.com <<EOF
 set -eu
 chmod +x ~/bin/tlsrouter-${g_version}
 ~/bin/tlsrouter-${g_version} --version 2>/dev/null || ~/bin/tlsrouter-${g_version} -V 2>/dev/null || true
-# Pre-existing plain binary: move it to its own versioned name first.
-if test -f ~/bin/tlsrouter && ! -L ~/bin/tlsrouter; then
-  old=\$(~/bin/tlsrouter -V 2>/dev/null | tr ' ' '\n' | grep '^v' | head -1)
-  mv ~/bin/tlsrouter ~/bin/tlsrouter-\${old}
-fi
 ln -sf ~/bin/tlsrouter-${g_version} ~/bin/tlsrouter
+systemctl reset-failed tlsrouter 2>/dev/null || true
+systemctl start tlsrouter
 EOF
-ssh vms.example.com "sudo systemctl start tlsrouter"
 ```
 
 - MUST: Stop the service before repointing the symlink — the running process holds the file.
-- If `stop` wedges (SIGTERM may not be honored with many active connections), don't wait for systemd's kill escalation — `kill` the PID directly and continue. The process runs as the service user; no sudo needed.
+- Stop by killing the PID (`kill $(systemctl show tlsrouter -p MainPID --value)`), not `systemctl stop`: SIGTERM may not be honored with many active connections, and a wedged stop leaves the unit `deactivating`/`failed`. After killing, poll until `is-active` reports not-active before repointing.
+- MUST: `systemctl reset-failed tlsrouter` before `start` — after a manual kill the unit can be left in `failed`, where `start` alone fails.
+- Use `<<'EOF'` (quoted) for heredocs containing `!` or `$` that must reach the remote shell literally; unquoted heredocs let the local shell expand/mangle them.
 - The previous binary is kept as `~/bin/tlsrouter-<old-version>` for rollback; do not delete it.
 - Verify: `ssh vms.example.com "sudo systemctl is-active tlsrouter"` → `active`, then `curl --http2 https://vms.example.com/version` → JSON with the new version.
-- Note: startup can take ~20s before :443 binds — the blocklist git fetch runs before the listener starts. Poll `/version` rather than trusting `is-active` alone.
+- Startup binds :443 promptly: the blocklist is warmed from the on-disk cache and refreshed in the background (v0.11.6+). Still poll `/version` rather than trusting `is-active` alone.
 
 Install with serviceman (first time):
 
