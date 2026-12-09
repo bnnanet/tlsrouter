@@ -39,6 +39,7 @@ ssh vms.example.com "sudo systemctl start tlsrouter"
 ```
 
 - MUST: Stop the service before repointing the symlink — the running process holds the file.
+- If `stop` wedges (SIGTERM may not be honored with many active connections), don't wait for systemd's kill escalation — `kill` the PID directly and continue. The process runs as the service user; no sudo needed.
 - The previous binary is kept as `~/bin/tlsrouter-<old-version>` for rollback; do not delete it.
 - Verify: `ssh vms.example.com "sudo systemctl is-active tlsrouter"` → `active`, then `curl --http2 https://vms.example.com/version` → JSON with the new version.
 - Note: startup can take ~20s before :443 binds — the blocklist git fetch runs before the listener starts. Poll `/version` rather than trusting `is-active` alone.
