@@ -50,6 +50,24 @@ Install with serviceman (first time):
 serviceman add --name tlsrouter -- ~/bin/tlsrouter daemon
 ```
 
+## Release
+
+Releases are published to GitHub Releases with goreleaser (`.goreleaser.yaml`).
+There is no CI — run it manually from a clean checkout.
+
+- MUST: tag the commit BEFORE `goreleaser release --clean`. goreleaser
+  matches the release against the tag on the current commit; without one it
+  publishes a draft with a provisional `untagged-<sha>` slug and broken
+  asset URLs.
+- A full release is ~150 assets across the platform matrix and takes
+  minutes (~6). If a run seems long, check state before re-running — it may
+  have finished and left a draft (`gh release view`, `dist/`).
+- `--clean` rebuilds every artifact from source; local builds under
+  `agents/tmp/` are never part of a release.
+- Release ≠ deploy. Cutting a GitHub Release does not touch the fleet;
+  deploying the tagged binary is a separate, explicit decision (canary
+  first).
+
 ## Directory Layout
 
 | Path | Purpose |
