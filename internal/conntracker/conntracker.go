@@ -108,13 +108,6 @@ func (ct *Tracker) flush() {
 	if err := os.WriteFile(tmp, []byte(buf.String()), 0o644); err != nil {
 		return
 	}
-	_ = os.Remove(ct.path + ".bak")
-	if _, err := os.Stat(ct.path); err == nil {
-		if err := os.Rename(ct.path, ct.path+".bak"); err != nil {
-			log().Warn("failed to backup", "path", ct.path, "err", err)
-			return
-		}
-	}
 	if err := os.Rename(tmp, ct.path); err != nil {
 		log().Warn("failed to rename", "path", ct.path, "err", err)
 		return
