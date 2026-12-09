@@ -165,29 +165,34 @@ func (c *Config) Save() error {
 		c.Hash = hash
 	}()
 
-	file, err := os.OpenFile(c.FilePath, os.O_WRONLY, 0640)
+	dir := filepath.Dir(c.FilePath)
+	file, err := os.CreateTemp(dir, "backends-*.tmp.csv")
 	if err != nil {
 		return err
 	}
+	defer func() {
+		_ = os.Remove(file.Name())
+	}()
 
-	if err := c.ToCSV(file); err != nil {
+	if err := file.Chmod(0o640); err != nil {
+		_ = file.Close()
 		return err
 	}
-	// enc := json.NewEncoder(file)
-	// enc.SetEscapeHTML(false)
-	// enc.SetIndent("", "   ")
-	// if err := enc.Encode(c); err != nil {
-	// 	return err
-	// }
-
+	if err := c.ToCSV(file); err != nil {
+		_ = file.Close()
+		return err
+	}
 	// don't wait for os cache to flush
 	if err := file.Sync(); err != nil {
+		_ = file.Close()
 		return err
 	}
 	if err := file.Close(); err != nil {
 		return err
 	}
-
+	if err := os.Rename(file.Name(), c.FilePath); err != nil {
+		return err
+	}
 	return nil
 }
 
