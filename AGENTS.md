@@ -18,16 +18,30 @@ Uses commit date when worktree is clean, current time when dirty. Verify with:
 ./agents/tmp/tlsrouter --version
 ```
 
-Deploy to a host:
+Deploy to a host. The binary is named by its own version (`~/bin/tlsrouter-<version>`) and the canonical `~/bin/tlsrouter` is a symlink to it. The running binary is left untouched: stop the service, repoint the symlink, start it.
 
 ```sh
+g_version=$(git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
 ssh vms.example.com "sudo systemctl stop tlsrouter"
-scp ./agents/tmp/tlsrouter vms.example.com:~/bin/tlsrouter
+scp ./agents/tmp/tlsrouter vms.example.com:~/bin/tlsrouter-${g_version}
+ssh vms.example.com <<EOF
+set -eu
+chmod +x ~/bin/tlsrouter-${g_version}
+~/bin/tlsrouter-${g_version} --version 2>/dev/null || ~/bin/tlsrouter-${g_version} -V 2>/dev/null || true
+# Pre-existing plain binary: move it to its own versioned name first.
+if test -f ~/bin/tlsrouter && ! -L ~/bin/tlsrouter; then
+  old=\$(~/bin/tlsrouter -V 2>/dev/null | tr ' ' '\n' | grep '^v' | head -1)
+  mv ~/bin/tlsrouter ~/bin/tlsrouter-\${old}
+fi
+ln -sf ~/bin/tlsrouter-${g_version} ~/bin/tlsrouter
+EOF
 ssh vms.example.com "sudo systemctl start tlsrouter"
 ```
 
-- MUST: Stop the service before scp — binary is running, overwrite fails otherwise
-- Verify: `ssh vms.example.com "sudo systemctl is-active tlsrouter"` → `active`
+- MUST: Stop the service before repointing the symlink — the running process holds the file.
+- The previous binary is kept as `~/bin/tlsrouter-<old-version>` for rollback; do not delete it.
+- Verify: `ssh vms.example.com "sudo systemctl is-active tlsrouter"` → `active`, then `curl --http2 https://vms.example.com/version` → JSON with the new version.
+- Note: startup can take ~20s before :443 binds — the blocklist git fetch runs before the listener starts. Poll `/version` rather than trusting `is-active` alone.
 
 Install with serviceman (first time):
 
@@ -54,7 +68,7 @@ Server paths:
 | ---- | ------- |
 | `~/.config/tlsrouter/backends.csv` | Static backend config |
 | `~/.config/tlsrouter/secrets.tsv` | Vault secrets (auth tokens) |
-| `~/bin/tlsrouter` | Binary |
+| `~/bin/tlsrouter` | Symlink to the running `~/bin/tlsrouter-<version>` |
 
 ## Static Config (backends.csv)
 
