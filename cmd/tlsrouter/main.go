@@ -225,53 +225,7 @@ func main() {
 	mux := http.NewServeMux()
 	setupRouter(conf, mux)
 	lc := tlsrouter.NewListenConfig(conf)
-
-	var whitelist *iplist.IPList
-	if cfg.ipWhitelistPath != "" {
-		whitelist, err = iplist.NewIPList(lc.Context, iplist.IPListConfig{
-			Source:   cfg.ipWhitelistPath,
-			CacheDir: defaultIPListCacheDir(),
-		})
-		if err != nil {
-			slog.Warn("ip-whitelist load failed, blacklist disabled", "err", err)
-			whitelist = nil
-		}
-	}
-
-	var blacklistExtra *iplist.IPList
-	var gitBlacklist *ippolicy.IPPrefixSet
-	if whitelist != nil {
-		if cfg.ipBlacklistExtra != "" {
-			blacklistExtra, err = iplist.NewIPList(lc.Context, iplist.IPListConfig{
-				Source:   cfg.ipBlacklistExtra,
-				CacheDir: defaultIPListCacheDir(),
-				Optional: true,
-			})
-			if err != nil {
-				slog.Warn("ip-blacklist-extra load failed", "err", err)
-				blacklistExtra = nil
-			}
-		}
-		if cfg.ipBlacklistRepo != "none" {
-			gitBlacklist, err = ippolicy.NewIPPrefixSet(lc.Context, cfg.ipBlacklistRepo, cfg.ipBlacklistDir, []string{
-				"tables/inbound/single_ips.txt",
-				"tables/inbound/networks.txt",
-			}, 0)
-			if err != nil {
-				slog.Warn("ip-blacklist load failed", "err", err)
-				gitBlacklist = nil
-			}
-		}
-	}
-	policy := ippolicy.New(lc.Context, ippolicy.Config{
-		Whitelist:      whitelist,
-		Blacklist:      gitBlacklist,
-		BlacklistExtra: blacklistExtra,
-	})
-	if _, err := policy.Load(lc.Context, true); err != nil {
-		slog.Warn("ip policy load failed, keeping available policy data", "err", err)
-	}
-	lc.IPPolicy = policy
+	lc.IPPolicy = newIPPolicy(lc.Context, cfg)
 
 	var wg sync.WaitGroup
 	addr := fmt.Sprintf("%s:%d", cfg.bind, cfg.port)
@@ -299,6 +253,7 @@ func main() {
 				mux := http.NewServeMux()
 				setupRouter(conf, mux)
 				lc2 := tlsrouter.NewListenConfig(conf)
+				lc2.IPPolicy = newIPPolicy(lc2.Context, cfg)
 				_ = Start(&wg, lc2, addr, mux)
 
 				// Gracefully shutdown old server
@@ -566,4 +521,57 @@ func formatDuration(d time.Duration) string {
 	}
 
 	return strings.Join(parts, " ")
+}
+
+// newIPPolicy builds the IP policy from CLI flags. It is rebuilt on config
+// reload so its lifetime matches the listener that owns it.
+func newIPPolicy(ctx context.Context, cfg MainConfig) *ippolicy.Policy {
+	var err error
+	var whitelist *iplist.IPList
+	if cfg.ipWhitelistPath != "" {
+		whitelist, err = iplist.NewIPList(ctx, iplist.IPListConfig{
+			Source:   cfg.ipWhitelistPath,
+			CacheDir: defaultIPListCacheDir(),
+		})
+		if err != nil {
+			slog.Warn("ip-whitelist load failed, blacklist disabled", "err", err)
+			whitelist = nil
+		}
+	}
+
+	var blacklistExtra *iplist.IPList
+	var gitBlacklist *ippolicy.IPPrefixSet
+	if whitelist != nil {
+		if cfg.ipBlacklistExtra != "" {
+			blacklistExtra, err = iplist.NewIPList(ctx, iplist.IPListConfig{
+				Source:   cfg.ipBlacklistExtra,
+				CacheDir: defaultIPListCacheDir(),
+				Optional: true,
+			})
+			if err != nil {
+				slog.Warn("ip-blacklist-extra load failed", "err", err)
+				blacklistExtra = nil
+			}
+		}
+		if cfg.ipBlacklistRepo != "none" {
+			gitBlacklist, err = ippolicy.NewIPPrefixSet(ctx, cfg.ipBlacklistRepo, cfg.ipBlacklistDir, []string{
+				"tables/inbound/single_ips.txt",
+				"tables/inbound/networks.txt",
+			}, 0)
+			if err != nil {
+				slog.Warn("ip-blacklist load failed", "err", err)
+				gitBlacklist = nil
+			}
+		}
+	}
+
+	policy := ippolicy.New(ctx, ippolicy.Config{
+		Whitelist:      whitelist,
+		Blacklist:      gitBlacklist,
+		BlacklistExtra: blacklistExtra,
+	})
+	if _, err := policy.Load(ctx, true); err != nil {
+		slog.Warn("ip policy load failed, keeping available policy data", "err", err)
+	}
+	return policy
 }
