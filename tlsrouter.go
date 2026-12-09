@@ -908,15 +908,13 @@ func (lc *ListenConfig) newCertmagic(dnsProvider certmagic.DNSProvider) *certmag
 	var dns01Solver *certmagic.DNS01Solver = nil
 	if dnsProvider != nil {
 		dns01Solver = &certmagic.DNS01Solver{
-			DNSManager: certmagic.DNSManager{
-				DNSProvider:        dnsProvider,
-				TTL:                600 * time.Second,
-				PropagationDelay:   0, // provider shouldn't return early
-				PropagationTimeout: 2 * time.Minute,
-				Resolvers:          nil,
-				OverrideDomain:     "", // for setting domain to CNAME's record
-				Logger:             nil,
-			},
+			DNSProvider:        dnsProvider,
+			TTL:                600 * time.Second,
+			PropagationDelay:   0, // provider shouldn't return early
+			PropagationTimeout: 2 * time.Minute,
+			Resolvers:          nil,
+			OverrideDomain:     "", // for setting domain to CNAME's record
+			Logger:             nil,
 		}
 	}
 	issuer := certmagic.ACMEIssuer{
@@ -1217,8 +1215,7 @@ func (lc *ListenConfig) proxy(conn net.Conn) (r int64, w int64, retErr error) {
 	terminate := true
 	if err := tlsConn.Handshake(); err != nil {
 		if !errors.Is(err, ErrDoNotTerminate) {
-			var errNoTLSConf ErrorNoTLSConfig
-			if errors.As(err, &errNoTLSConf) {
+			if _, ok := errors.AsType[ErrorNoTLSConfig](err); ok {
 				// TODO error log channel
 				dbg("DEBUG: %s: no tls config: %s", snialpn, err)
 				return int64(wconn.BytesRead.Load()), int64(wconn.BytesWritten.Load()), err
