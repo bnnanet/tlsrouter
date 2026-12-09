@@ -27,3 +27,6 @@ go.work.sum
 # agent session files
 agents/
 LOCAL.md
+
+# goreleaser output
+dist/
