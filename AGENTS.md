@@ -18,13 +18,23 @@ Uses commit date when worktree is clean, current time when dirty. Verify with:
 ./agents/tmp/tlsrouter --version
 ```
 
-Deploy to a host. The binary is named by its own version (`~/bin/tlsrouter-<version>`) and the canonical `~/bin/tlsrouter` is a symlink to it. The running binary is left untouched: stop the service, repoint the symlink, start it.
+Deploy to a host. The binary is named by its own version (`~/bin/tlsrouter-<version>`) and the canonical `~/bin/tlsrouter` is a symlink to it. The listeners set `SO_REUSEPORT`, so a new instance can bind `:443` and the plain-HTTP port alongside the running one (kernel splits connections). Use that for a zero-downtime swap: start the new version ad-hoc, stop the old service, start the service, stop the ad-hoc instance.
 
 ```sh
 g_version=$(git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
 scp ./agents/tmp/tlsrouter vms.example.com:~/bin/tlsrouter-${g_version}
-# Stop: SIGTERM usually wedges with active connections, so kill the PID and
-# wait for the unit to go inactive. Poll; don't trust a single check.
+# Start the new version ad-hoc alongside the running service, matching
+# its cwd/flags (systemctl cat tlsrouter).
+ssh vms.example.com <<EOF
+set -eu
+chmod +x ~/bin/tlsrouter-${g_version}
+~/bin/tlsrouter-${g_version} --version 2>/dev/null || true
+cd ~ && nohup ~/bin/tlsrouter-${g_version} <service-flags> \
+  >> /var/log/tlsrouter-adhoc 2>&1 &
+echo "adhoc pid=\$!"
+EOF
+# Stop the old service: SIGTERM usually wedges with active connections, so
+# kill the PID and poll until the unit goes inactive.
 ssh vms.example.com <<'EOF'
 set -eu
 pid=$(systemctl show tlsrouter -p MainPID --value)
@@ -35,22 +45,26 @@ for i in $(seq 1 15); do
 done
 systemctl is-active tlsrouter 2>/dev/null || true
 EOF
-# Repoint, then clear any failed state and start.
+# Repoint, clear any failed state, and start the service.
 ssh vms.example.com <<EOF
 set -eu
-chmod +x ~/bin/tlsrouter-${g_version}
-~/bin/tlsrouter-${g_version} --version 2>/dev/null || ~/bin/tlsrouter-${g_version} -V 2>/dev/null || true
 ln -sf ~/bin/tlsrouter-${g_version} ~/bin/tlsrouter
 systemctl reset-failed tlsrouter 2>/dev/null || true
 systemctl start tlsrouter
 EOF
+# Stop the ad-hoc instance. It ignores SIGTERM (same wedge as the service);
+# use SIGKILL. Kill by pidfile/log if you did not capture the pid.
+ssh vms.example.com <<'EOF'
+set -eu
+pgrep -f 'tlsrouter-v[0-9]' | while read -r pid; do kill -9 "$pid" 2>/dev/null || true; done
+rm -f /var/log/tlsrouter-adhoc
+EOF
 ```
 
-- MUST: Stop the service before repointing the symlink — the running process holds the file.
-- Stop by killing the PID (`kill $(systemctl show tlsrouter -p MainPID --value)`), not `systemctl stop`: SIGTERM may not be honored with many active connections, and a wedged stop leaves the unit `deactivating`/`failed`. After killing, poll until `is-active` reports not-active before repointing.
+- MUST: keep the previous binary as `~/bin/tlsrouter-<old-version>` for rollback; do not delete it.
+- Stop the old service by killing the PID (`kill $(systemctl show tlsrouter -p MainPID --value)`), not `systemctl stop`: SIGTERM may not be honored with many active connections, and a wedged stop leaves the unit `deactivating`/`failed`. After killing, poll until `is-active` reports not-active before repointing.
 - MUST: `systemctl reset-failed tlsrouter` before `start` — after a manual kill the unit can be left in `failed`, where `start` alone fails.
 - Use `<<'EOF'` (quoted) for heredocs containing `!` or `$` that must reach the remote shell literally; unquoted heredocs let the local shell expand/mangle them.
-- The previous binary is kept as `~/bin/tlsrouter-<old-version>` for rollback; do not delete it.
 - Verify: `ssh vms.example.com "sudo systemctl is-active tlsrouter"` → `active`, then `curl --http2 https://vms.example.com/version` → JSON with the new version.
 - Startup binds :443 promptly: the blocklist is warmed from the on-disk cache and refreshed in the background (v0.11.6+). Still poll `/version` rather than trusting `is-active` alone.
 
@@ -70,9 +84,7 @@ Use this for a near-zero-downtime swap:
 
 1. Copy the new binary to `<binpath>-<version>`; keep the current binary
    under its version name for rollback.
-2. Start the new version ad-hoc, matching the service's cwd/flags but with
-   `--plain-port -1` (the old service holds the plain-HTTP port; the ad-hoc
-   instance only needs `:443`).
+2. Start the new version ad-hoc, matching the service's cwd/flags.
 3. Stop the service (`rc-service <name> stop`) — this halts supervision, so
    it will not respawn the old binary.
 4. Repoint the symlink to the new version, then `rc-service <name> start`.
@@ -84,6 +96,9 @@ Use this for a near-zero-downtime swap:
 - There is no `reset-failed` equivalent; OpenRC does not track failed state.
 - Verify with `rc-service <name> status`, the process list, and the service
   log (`/var/log/<name>`): expect `loaded persistent cache` then `listening`.
+- The sequence matches the systemd procedure above (ad-hoc overlap → stop
+  service → repoint → start → kill ad-hoc); the differences are only
+  `rc-service` vs `systemctl` and the absence of `reset-failed`.
 - See issue #99 for the fd-handoff design that would remove the ad-hoc step.
 
 ## Release
