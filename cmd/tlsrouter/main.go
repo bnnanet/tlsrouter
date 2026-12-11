@@ -78,6 +78,7 @@ func printVersion() {
 type MainConfig struct {
 	showVersion      bool
 	verbose          bool
+	envPath          string
 	ipDomainList     string
 	networkList      string
 	port             int
@@ -106,8 +107,12 @@ func main() {
 		},
 	})))
 
-	if err := godotenv.Load(".env"); err != nil {
-		if err != os.ErrNotExist {
+	// Load env before flag defaults read environment variables.
+	// An explicitly requested env file warns on any error.
+	envPath := peekOption(os.Args[1:], []string{"-envfile", "--envfile", "-env-file", "--env-file"}, "")
+	realEnvPath := cmp.Or(envPath, ".env")
+	if err := godotenv.Load(realEnvPath); err != nil {
+		if !errors.Is(err, os.ErrNotExist) || envPath != "" {
 			slog.Warn("could not read .env", "err", err)
 		}
 	}
@@ -117,6 +122,8 @@ func main() {
 
 	fs.BoolVar(&cfg.showVersion, "version", false, "Print version and exit")
 	fs.BoolVar(&cfg.verbose, "verbose", envOrBool("VERBOSE", false), "Enable debug trace output")
+	fs.StringVar(&cfg.envPath, "envfile", "", "path to env file to load (default: .env; must load when set)")
+	fs.StringVar(&cfg.envPath, "env-file", "", "alias of -envfile")
 	fs.StringVar(&cfg.ipDomainList, "ip-domains", cmp.Or(os.Getenv("DYNAMIC_IP_DOMAIN"), "example.localdomain"), "enable dynamic ip urls (ex: tls-192-168-1-101.vm.example.com) with these comma-separated base URLs")
 	fs.StringVar(&cfg.networkList, "networks", cmp.Or(os.Getenv("DYNAMIC_HOST_NETWORKS"), "169.254.0.0/16"), "enable dynamic ip url proxying (see --ip-domain) for these networks")
 	fs.IntVar(&cfg.port, "port", envOrInt("PORT", 443), "TLS port to listen on. -1 to disable.")
@@ -298,6 +305,21 @@ func defaultConfigDir() string {
 		configHome = filepath.Join(home, ".config")
 	}
 	return filepath.Join(configHome, "tlsrouter")
+}
+
+// peekOption scans raw args for one of names and returns its value, or def.
+// Accepts both "name value" and "name=value" forms.
+func peekOption(args []string, names []string, def string) string {
+	for i := range len(args) {
+		for _, name := range names {
+			if args[i] == name {
+				if i+1 < len(args) {
+					return args[i+1]
+				}
+			}
+		}
+	}
+	return def
 }
 
 func envOrInt(key string, fallback int) int {
