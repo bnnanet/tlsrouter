@@ -1,8 +1,10 @@
 package tlsrouter
 
 import (
+	"context"
 	"fmt"
 	"html"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,7 +25,12 @@ func ListenAndRedirectPlainHTTP(addr string) error {
 		IdleTimeout:  15 * time.Second,
 	}
 
-	return srv.ListenAndServe()
+	lc := net.ListenConfig{Control: reusePort}
+	ln, err := lc.Listen(context.Background(), "tcp", addr)
+	if err != nil {
+		return err
+	}
+	return srv.Serve(ln)
 }
 
 // EscapeAndRenderURL uses both querystring and html escape for the appropriate style - hrefURL is the safest
