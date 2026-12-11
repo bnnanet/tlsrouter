@@ -60,6 +60,34 @@ Install with serviceman (first time):
 serviceman add --name tlsrouter -- ~/bin/tlsrouter daemon
 ```
 
+### OpenRC / supervise-daemon hosts
+
+Some fleet hosts run OpenRC with `supervise-daemon` (Alpine), which
+auto-respawns the process. Read the service file first (`/etc/init.d/<name>`)
+for the exact cwd, flags, user, and pidfile — do not guess them.
+
+The listener sets `SO_REUSEPORT`, so a new instance can bind `:443`
+alongside the running one; the kernel splits connections. Use this for a
+near-zero-downtime swap:
+
+1. Copy the new binary to `<binpath>-<version>`; keep the current binary
+   under its version name for rollback.
+2. Start the new version ad-hoc, matching the service's cwd/flags but with
+   `--plain-port -1` (the old service holds the plain-HTTP port; the ad-hoc
+   instance only needs `:443`).
+3. Stop the service (`rc-service <name> stop`) — this halts supervision, so
+   it will not respawn the old binary.
+4. Repoint the symlink to the new version, then `rc-service <name> start`.
+5. Stop the ad-hoc instance. It ignores SIGTERM (same wedge as the service);
+   use SIGKILL.
+
+- MUST: stop the service via `rc-service`, not by killing the PID — the
+  supervisor respawns whatever the symlink points at within ~5s.
+- There is no `reset-failed` equivalent; OpenRC does not track failed state.
+- Verify with `rc-service <name> status`, the process list, and the service
+  log (`/var/log/<name>`): expect `loaded persistent cache` then `listening`.
+- See issue #99 for the fd-handoff design that would remove the ad-hoc step.
+
 ## Release
 
 Releases are published to GitHub Releases with goreleaser (`.goreleaser.yaml`).
