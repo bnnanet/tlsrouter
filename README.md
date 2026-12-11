@@ -231,6 +231,25 @@ myapp,site.example.com,http/1.1,172.16.0.1,443,true,true,true,,vault://a1b2c3...
 
 Multiple rows per domain enable different ALPNs (e.g. `ssh` and `http/1.1`).
 
+## Request IDs
+
+Every HTTP request tlsrouter terminates is stamped with an `X-Request-Id`
+header before any handler runs.
+
+- tlsrouter always mints the ID itself. An inbound `X-Request-Id` is discarded:
+  the router is the trust boundary, so no client can forge, collide, or reuse a
+  trace ID to make a request look like something else in a backend's logs.
+- IDs are **UUIDv7** (RFC 9562): a time-ordered UUID whose most significant 48
+  bits are a Unix millisecond timestamp, so IDs sort in creation order and
+  correlate across logs with no extra bookkeeping. It comes from Go 1.27's
+  stdlib `uuid` package - no new dependency.
+
+The backend, the auth gate, and the reverse-proxy error log all see the same ID:
+
+```json
+{"level":"warn","msg":"reverse proxy error","host":"site.example.com","request_id":"0198c4f2-3a6d-7c11-9f4e-2b6a1e0d5c77","err":"connection refused"}
+```
+
 ## Vault & Password Hashing
 
 The `--vault` file (`secrets.tsv`) stores auth secrets referenced by `vault://<id>`
