@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -69,10 +70,10 @@ func init() {
 }
 
 // printVersion displays the version, commit, and build date.
-func printVersion() {
-	fmt.Fprintf(os.Stderr, "%s v%s %s (%s)\n", name, strings.TrimPrefix(version, "v"), commit[:7], date)
-	fmt.Fprintf(os.Stderr, "Copyright (C) %s %s\n", licenseYear, licenseOwner)
-	fmt.Fprintf(os.Stderr, "Licensed under the %s license\n", licenseType)
+func printVersion(w io.Writer) {
+	fmt.Fprintf(w, "%s v%s %s (%s)\n", name, strings.TrimPrefix(version, "v"), commit[:7], date)
+	fmt.Fprintf(w, "Copyright (C) %s %s\n", licenseYear, licenseOwner)
+	fmt.Fprintf(w, "Licensed under the %s license\n", licenseType)
 }
 
 type MainConfig struct {
@@ -137,27 +138,48 @@ func main() {
 	fs.StringVar(&cfg.ipBlacklistExtra, "ip-blacklist-extra", os.Getenv("BLACKLIST_EXTRA"), "IP blacklist TSV/CSV file or HTTP(S) URL (IPs/CIDRs/domains)")
 
 	fs.Usage = func() {
-		printVersion()
-		fmt.Fprintf(os.Stderr, "\n")
-		fmt.Fprintf(os.Stderr, "USAGE\n")
-		fmt.Fprintf(os.Stderr, "   tlsrouter [options]\n")
-		fmt.Fprintf(os.Stderr, "   tlsrouter hash-password   # generate a PBKDF2 password hash for vault auth\n")
-		fmt.Fprintf(os.Stderr, "   tlsrouter version | help\n")
-		fmt.Fprintf(os.Stderr, "\n")
-		fmt.Fprintf(os.Stderr, "EXAMPLES\n")
-		fmt.Fprintf(os.Stderr, "   tlsrouter --networks 10.1.1.0/24 --bind 0.0.0.0 --port 443\n")
-		fmt.Fprintf(os.Stderr, "   tlsrouter hash-password\n")
-		fmt.Fprintf(os.Stderr, "\n")
-		fmt.Fprintf(os.Stderr, "OPTIONS\n")
+		w := fs.Output()
+		printVersion(w)
+		fmt.Fprintf(w, "\n")
+		fmt.Fprintf(w, "USAGE\n")
+		fmt.Fprintf(w, "   tlsrouter [options]\n")
+		fmt.Fprintf(w, "   tlsrouter hash-password   # generate a PBKDF2 password hash for vault auth\n")
+		fmt.Fprintf(w, "   tlsrouter version | help\n")
+		fmt.Fprintf(w, "\n")
+		fmt.Fprintf(w, "EXAMPLES\n")
+		fmt.Fprintf(w, "   tlsrouter --networks 10.1.1.0/24 --bind 0.0.0.0 --port 443\n")
+		fmt.Fprintf(w, "   tlsrouter hash-password\n")
+		fmt.Fprintf(w, "\n")
+		fmt.Fprintf(w, "OPTIONS\n")
 		fs.PrintDefaults()
+		fmt.Fprintf(w, "\nENVIRONMENT\n")
+		fmt.Fprintf(w, "   Flags take precedence over environment variables;\n")
+		fmt.Fprintf(w, "   each variable sets the default of its flag:\n")
+		fmt.Fprintf(w, "   VERBOSE                 same as --verbose\n")
+		fmt.Fprintf(w, "   PORT                    same as --port\n")
+		fmt.Fprintf(w, "   PLAIN_PORT              same as --plain-port\n")
+		fmt.Fprintf(w, "   BIND                    same as --bind\n")
+		fmt.Fprintf(w, "   DYNAMIC_IP_DOMAIN       same as --ip-domains\n")
+		fmt.Fprintf(w, "   DYNAMIC_HOST_NETWORKS   same as --networks\n")
+		fmt.Fprintf(w, "   CONFIG_FILE             same as --config\n")
+		fmt.Fprintf(w, "   VAULT_FILE              same as --vault\n")
+		fmt.Fprintf(w, "   WHITELIST               same as --ip-whitelist\n")
+		fmt.Fprintf(w, "   BLACKLIST_DIR           same as --ip-blacklist-dir\n")
+		fmt.Fprintf(w, "   BLACKLIST_REPO          same as --ip-blacklist-repo\n")
+		fmt.Fprintf(w, "   BLACKLIST_EXTRA         same as --ip-blacklist-extra\n")
+		fmt.Fprintf(w, "\n")
+		fmt.Fprintf(w, "   XDG_CONFIG_HOME         base dir for default config/vault/whitelist paths (default: %s)\n", defaultConfigDir())
+		fmt.Fprintf(w, "   XDG_DATA_HOME           base dir for the default blacklist data dir (default: %s)\n", defaultBlocklistPath())
+		fmt.Fprintf(w, "   XDG_CACHE_HOME          base dir for the IP list cache (default: %s)\n", defaultIPListCacheDir())
 	}
 
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "-V", "-version", "--version", "version":
-			printVersion()
+			printVersion(os.Stdout)
 			return
 		case "help", "-help", "--help":
+			fs.SetOutput(os.Stdout)
 			fs.Usage()
 			os.Exit(0)
 			return
@@ -172,7 +194,7 @@ func main() {
 	}
 
 	if cfg.showVersion {
-		printVersion()
+		printVersion(os.Stdout)
 		return
 	}
 
@@ -308,7 +330,6 @@ func defaultConfigDir() string {
 }
 
 // peekOption scans raw args for one of names and returns its value, or def.
-// Accepts both "name value" and "name=value" forms.
 func peekOption(args []string, names []string, def string) string {
 	for i := range len(args) {
 		for _, name := range names {
