@@ -39,6 +39,7 @@ import (
 	"github.com/caddyserver/certmagic"
 	"github.com/libdns/duckdns"
 	"github.com/mholt/acmez/v3"
+	"github.com/mholt/acmez/v3/acme"
 	proxyproto "github.com/pires/go-proxyproto"
 )
 
@@ -856,20 +857,7 @@ func (lc *ListenConfig) newCertmagicTLSALPNOnly() *certmagic.Config {
 		OnDemand: &certmagic.OnDemandConfig{
 			DecisionFunc: nil, // use ManageSync() allowlist
 		},
-		OnEvent: func(ctx context.Context, eventName string, data map[string]any) error {
-			if eventName != "cert_obtaining" {
-				return nil
-			}
-
-			// 'data' is
-			// renewal bool: Whether this is a renewal
-			// identifier string: The name on the certificate
-			// forced bool: Whether renewal is being forced (if renewal)
-			// remaining time.Time: Time left on the certificate (if renewal)
-			// issuer certmagic.Issuer: The previous or current issuer
-
-			return nil
-		},
+		OnEvent: lc.onCertEvent,
 		Storage: lc.certmagicStorage,
 	})
 
@@ -893,20 +881,7 @@ func (lc *ListenConfig) newCertmagic(dnsProvider certmagic.DNSProvider) *certmag
 		OnDemand: &certmagic.OnDemandConfig{
 			DecisionFunc: nil, // use ManageSync() allowlist
 		},
-		OnEvent: func(ctx context.Context, eventName string, data map[string]any) error {
-			if eventName != "cert_obtaining" {
-				return nil
-			}
-
-			// 'data' is
-			// renewal bool: Whether this is a renewal
-			// identifier string: The name on the certificate
-			// forced bool: Whether renewal is being forced (if renewal)
-			// remaining time.Time: Time left on the certificate (if renewal)
-			// issuer certmagic.Issuer: The previous or current issuer
-
-			return nil
-		},
+		OnEvent: lc.onCertEvent,
 		Storage: lc.certmagicStorage,
 	})
 
@@ -935,6 +910,90 @@ func (lc *ListenConfig) newCertmagic(dnsProvider certmagic.DNSProvider) *certmag
 	magic.Issuers = []certmagic.Issuer{domainIssuer}
 
 	return magic
+}
+
+// onCertEvent is the shared certmagic OnEvent handler for both certmagic
+// configs. See onCertFailed for the one failure mode it recovers from.
+func (lc *ListenConfig) onCertEvent(ctx context.Context, eventName string, data map[string]any) error {
+	if eventName == "cert_failed" {
+		lc.onCertFailed(ctx, data)
+	}
+	return nil
+}
+
+// onCertFailed auto-recovers from ACME renewal failures in which the stored
+// certificate's ARI 'replaces' serial is no longer recognized by the CA.
+//
+// When a name keeps a certificate on file (for example, an IP that hosted a
+// guest long ago and is now reused), certmagic renews through ARI and sends
+// 'replaces' with the stored serial. If the CA has forgotten that serial --
+// it expired long enough ago that its ARI record is gone -- new-order is
+// rejected and every retry fails identically, wedging the name until an
+// operator manually deletes the stored certificate. Two problem shapes
+// express this:
+//
+//	409 urn:ietf:params:acme:error:alreadyReplaced  (a replacement order exists)
+//	404 urn:ietf:params:acme:error:malformed        (serial unknown to the CA)
+//
+// On either, the stored certificate, private key, and metadata are deleted so
+// the next cycle obtains a fresh certificate without the 'replaces' field.
+// Other failure types are left alone: they retry on their own schedule.
+func (lc *ListenConfig) onCertFailed(ctx context.Context, data map[string]any) {
+	renewal, _ := data["renewal"].(bool)
+	if !renewal {
+		// A first issuance that failed is not wedged in storage; it will be
+		// retried normally.
+		return
+	}
+	identifier, _ := data["identifier"].(string)
+	certErr, _ := data["error"].(error)
+	if identifier == "" || certErr == nil {
+		return
+	}
+	var problem acme.Problem
+	if !errors.As(certErr, &problem) {
+		return
+	}
+	if !ariReplacesInvalid(&problem) {
+		return
+	}
+
+	deleted := 0
+	issuerKeys, _ := data["issuers"].([]string)
+	for _, issuerKey := range issuerKeys {
+		for _, key := range []string{
+			certmagic.StorageKeys.SiteCert(issuerKey, identifier),
+			certmagic.StorageKeys.SitePrivateKey(issuerKey, identifier),
+			certmagic.StorageKeys.SiteMeta(issuerKey, identifier),
+		} {
+			if !lc.certmagicStorage.Exists(ctx, key) {
+				continue
+			}
+			if err := lc.certmagicStorage.Delete(ctx, key); err == nil {
+				deleted++
+			}
+		}
+	}
+
+	slog.Info("auto-removed certificate after ARI replaces failure; next cycle will issue fresh",
+		"identifier", identifier,
+		"problem_type", problem.Type,
+		"deleted", deleted)
+}
+
+// ariReplacesInvalid reports whether the ACME problem means the certificate a
+// renewal would 'replace' is not recognized by the CA, so retrying the same
+// renewal can never succeed.
+func ariReplacesInvalid(problem *acme.Problem) bool {
+	switch problem.Type {
+	case "urn:ietf:params:acme:error:alreadyReplaced":
+		return true
+	case "urn:ietf:params:acme:error:malformed":
+		// The CA rejects the order as malformed specifically because the
+		// 'replaces' field names a serial it does not know.
+		return strings.Contains(strings.ToLower(problem.Detail), "replaces")
+	}
+	return false
 }
 
 func dataDir() string {
