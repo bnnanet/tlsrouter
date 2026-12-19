@@ -23,6 +23,9 @@ const DefaultMaxCNAMEHops = 5
 
 var ErrNoARecord = errors.New("did not resolve to A record")
 
+// ErrNoServers is returned when no resolver servers are configured.
+var ErrNoServers = errors.New("dnsresolver: no servers configured")
+
 var FallbackServers = []string{
 	"208.67.222.123:53", // OpenDNS
 	"1.1.1.3:53",        // Cloudflare
@@ -140,6 +143,9 @@ type result struct {
 
 // Exchange queries all configured servers in parallel, returning the first success.
 func (r *Resolver) Exchange(ctx context.Context, m *dns.Msg) (*dns.Msg, uint32, error) {
+	if len(r.Servers) == 0 {
+		return nil, 0, ErrNoServers
+	}
 	timeout := cmp.Or(r.Timeout, QueryTimeout)
 	queryCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
